@@ -1,0 +1,11 @@
+# Python environment and caches
+venv/
+__pycache__/
+
+# Old copies kept while editing
+*.bak-*
+*.autofocus-draft
+
+# Written by the app at runtime
+camera_settings.json
+white_balance.json

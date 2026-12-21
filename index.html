@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Microscope</title>
+<style>
+  :root { --bg:#16181c; --panel:#20232a; --btn:#2e333c; --btnhi:#3d4450; --text:#e6e8eb; --dim:#9aa1ab; --ok:#4cc38a; --bad:#e5484d; --accent:#4f8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px system-ui, sans-serif; display:flex; height:100vh; }
+  #view { flex:1; display:flex; align-items:center; justify-content:center; background:#000; position:relative; min-width:0; }
+  #view img, #view canvas { width:100%; height:100%; object-fit:contain; }
+  #cross { position:absolute; inset:0; pointer-events:none; display:none; }
+  #cross::before, #cross::after { content:""; position:absolute; background:rgba(255,80,80,.7); }
+  #cross::before { left:50%; top:0; bottom:0; width:1px; }
+  #cross::after { top:50%; left:0; right:0; height:1px; }
+  #panel { width:300px; background:var(--panel); display:flex; flex-direction:column; }
+  #controls { flex:1; min-height:0; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:14px; }
+  #controls > * { flex-shrink:0; }
+  #status { padding:8px 14px 10px; border-top:1px solid var(--btn); overflow-wrap:anywhere; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 6px; }
+  button { background:var(--btn); color:var(--text); border:0; border-radius:8px; padding:10px; font:inherit; cursor:pointer; touch-action:none; user-select:none; }
+  button:hover { background:var(--btnhi); }
+  button.held { background:var(--accent); }
+  .move { display:grid; grid-template-columns:repeat(3, 1fr) 12px 1fr; gap:6px; }
+  .move h2 { margin:0; text-align:center; }
+  .move h2.wide { grid-column:1 / 4; }
+  .move > :nth-child(2) { grid-column:5; }
+  .move button { font-size:20px; height:50px; padding:0; }
+  .move button[data-axis="Z"] { grid-column:5; }
+  .xyz { display:flex; justify-content:space-between; gap:8px; margin:8px 0; color:var(--dim); font:13px ui-monospace, monospace; }
+  .xyz b { color:var(--text); font-weight:normal; }
+  summary { cursor:pointer; font-size:12px; font-weight:bold; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  details[open] > summary { margin-bottom:6px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; }
+  .row button, .row select { flex:1; }
+  label { display:flex; justify-content:space-between; align-items:center; gap:8px; color:var(--dim); margin:4px 0; }
+  select, input[type=range] { flex:1; max-width:160px; }
+  .pos { font:15px ui-monospace, monospace; display:grid; grid-template-columns:auto 1fr; gap:2px 10px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  .small { color:var(--dim); font-size:12px; line-height:1.5; }
+  #msg:not(:empty) { color:var(--text); margin-bottom:4px; }
+  #enableBtn.on { background:#2f5b44; }
+  #afBtn.running { background:var(--accent); }
+  @media (max-width:700px) {   /* phone: picture on top, controls below */
+    body { flex-direction:column; height:100dvh; }
+    #view { flex:none; height:38dvh; }
+    #panel { width:100%; flex:1; min-height:0; }
+  }
+  /* photo gallery */
+  #gallery { position:fixed; inset:0; background:#0e0f12; display:none; flex-direction:column; z-index:10; }
+  #gallery.open { display:flex; }
+  .gbar { display:flex; align-items:center; gap:6px; padding:8px 12px; background:var(--panel); }
+  .gbar .title { flex:1; color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:0 6px; }
+  .gbar a { color:var(--text); text-decoration:none; background:var(--btn); border-radius:8px; padding:10px; }
+  .gbar a:hover { background:var(--btnhi); }
+  button:disabled { opacity:.4; cursor:default; }
+  #grid { flex:1; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:10px; padding:14px; align-content:start; }
+  #grid figure { margin:0; cursor:pointer; background:var(--panel); border-radius:8px; overflow:hidden; }
+  #grid figure:hover { outline:2px solid var(--accent); }
+  #grid img { width:100%; aspect-ratio:4/3; object-fit:cover; display:block; background:#000; }
+  #grid figcaption { padding:6px 8px; font-size:12px; color:var(--dim); }
+  #viewer { flex:1; position:relative; overflow:hidden; background:#000; cursor:grab; touch-action:none; display:none; }
+  #viewer.dragging { cursor:grabbing; }
+  #viewer img { position:absolute; left:0; top:0; transform-origin:0 0; max-width:none; user-select:none; -webkit-user-drag:none; }
+</style>
+</head>
+<body>
+<div id="view"><img id="live" alt="camera"><canvas id="liveLight"></canvas><div id="cross"></div></div>
+<div id="panel">
+ <div id="controls">
+  <div class="row">
+    <button id="snapBtn" title="Save a full-size photo">Snapshot</button>
+    <button id="photosBtn" title="Look at saved snapshots at full size">Photos</button>
+  </div>
+  <div>
+    <div class="move">
+      <h2 class="wide">Pan</h2><h2>Focus</h2>
+      <span></span><button data-axis="Y" data-dir="1">▲</button><span></span>
+      <button data-axis="Z" data-dir="1" title="Focus up (PgUp or W)">▲</button>
+      <button data-axis="X" data-dir="-1">◀</button><button id="stopBtn" title="Stop everything (Space)">■</button><button data-axis="X" data-dir="1">▶</button>
+      <span></span><span></span>
+      <span></span><button data-axis="Y" data-dir="-1">▼</button><span></span>
+      <button data-axis="Z" data-dir="-1" title="Focus down (PgDn or S)">▼</button>
+    </div>
+    <div class="xyz"><span>X <b id="px">–</b></span><span>Y <b id="py">–</b></span><span>Focus <b id="pz">–</b></span></div>
+    <label>Pan step <select id="panStep"><option value="16">16 (fine)</option><option value="160" selected>160</option><option value="1600">1600 (coarse)</option></select></label>
+    <label>Focus step <select id="focusStep"><option value="4">4 (fine)</option><option value="32" selected>32</option><option value="320">320 (coarse)</option></select></label>
+  </div>
+  <div>
+    <h2>Autofocus</h2>
+    <div class="row">
+      <button id="afBtn" title="Search for the sharpest focus near here (F)">Autofocus</button>
+      <select id="afRange" title="How far to search, in steps each way"><option value="small" selected>±200 (close)</option><option value="medium">±800</option><option value="large">±3200 (1 turn)</option></select>
+    </div>
+    <div class="small" style="margin-top:6px">Sharpness <b id="sharp">–</b></div>
+    <div class="small" id="afState"></div>
+  </div>
+  <div>
+    <h2>Picture</h2>
+    <label>Live view <select id="camMode"><option value="smooth">Smooth (25 fps)</option><option value="sharp">Sharp (8 fps)</option></select></label>
+    <label>Brightness <input type="range" id="bright" min="30" max="180" step="5" value="90"></label>
+    <label title="Left = cooler (bluer), right = warmer (redder)">Warmth <input type="range" id="wbTemp" min="2000" max="10000" step="50" value="6500"></label>
+  </div>
+  <details id="pictureMore">
+    <summary>More picture settings</summary>
+    <label title="Fine color correction between green and pink">Tint <input type="range" id="wbTint" min="200" max="2500" step="10" value="1000"></label>
+    <label title="Light uses much less data: for watching over the internet">Video data <select id="video"><option value="full">Full (same computer)</option><option value="light">Light (internet)</option></select></label>
+    <div class="row">
+      <button id="awbBtn" title="Only for a plain white or grey area: it makes whatever it sees grey, so not on brass">Auto white</button>
+      <button id="wbResetBtn" title="Back to the camera's default colors">Reset colors</button>
+      <button id="crossBtn">Crosshair</button>
+    </div>
+  </details>
+  <details id="motorMore">
+    <summary>Motor settings</summary>
+    <label>Pan speed <input type="range" id="panSpeed" min="50" max="3200" step="50" value="1600"></label>
+    <label>Focus speed <input type="range" id="focusSpeed" min="20" max="1600" step="20" value="800"></label>
+    <div class="row">
+      <button id="zeroBtn" title="Call the current position 0, 0, 0">Set zero here</button>
+      <button id="enableBtn" title="Off = the knobs can be turned by hand">Motors on</button>
+    </div>
+  </details>
+  <details id="vrefBox">
+    <summary>Motor current</summary>
+    <div class="small" style="margin:6px 0">Run a jumper from Nano <b>A0</b> to the driver's adjustment screw (wrap it around a metal screwdriver to read while turning). Do it with the 12 V on.</div>
+    <label>Resistors on driver <select id="rsense"><option value="0.05">R050</option><option value="0.068" selected>R068</option><option value="0.1">R100</option></select></label>
+    <div class="pos"><span>Voltage</span><span id="vrefV">–</span><span>Current</span><span id="vrefA">–</span></div>
+    <div class="small" id="vrefHint"></div>
+  </details>
+  <details id="helpBox">
+    <summary>Keys and tips</summary>
+    <div class="small">
+      Arrows = pan, PgUp/PgDn (or W/S) = focus, Space = stop.<br>
+      F = autofocus (any move key or Space cancels it).<br>
+      Tap to move one step, hold to keep moving.<br>
+      Double-click the picture for full screen.
+    </div>
+  </details>
+ </div>
+ <div id="status" class="small">
+    <div id="msg"></div>
+    <div><span class="dot" id="stageDot"></span><span id="stageTxt">Arduino…</span></div>
+    <div><span class="dot" id="camDot"></span><span id="camTxt">Camera…</span></div>
+ </div>
+</div>
+<div id="gallery">
+  <div class="gbar">
+    <button id="gBack" title="Back to all photos (Esc)">◀ All</button>
+    <span class="title" id="gTitle">Photos</span>
+    <button id="gPrev" title="Previous (←)">‹</button>
+    <button id="gNext" title="Next (→)">›</button>
+    <button id="gFit" title="Switch between fit and 100% (or double-click the photo)">Fit</button>
+    <a id="gOpen" target="_blank" title="Open the file in a new tab (to download it)">Open file</a>
+    <button id="gClose" title="Close (Esc)">✕</button>
+  </div>
+  <div id="grid"></div>
+  <div id="viewer"><img id="gImg" alt=""></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const msg = t => { $('msg').textContent = t || ''; };
+
+async function api(path, body) {
+  try {
+    const r = await fetch('/api/' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+    const j = await r.json();
+    if (!r.ok) { msg(j.detail || r.statusText); return null; }
+    return j;
+  } catch (e) { msg('No connection to the app'); return null; }
+}
+
+// ---- tap = one move, hold = jog (resent every 100 ms; the Arduino stops by itself after 300 ms)
+const HOLD_MS = 250;
+const active = new Map();   // key -> {axis, dir, timer, interval, jogging, el}
+
+function stepFor(axis) { return +(axis === 'Z' ? $('focusStep') : $('panStep')).value; }
+
+function press(key, axis, dir, el) {
+  if (active.has(key)) return;
+  const s = {axis, dir, el, jogging:false};
+  if (el) el.classList.add('held');
+  s.timer = setTimeout(() => {
+    s.jogging = true;
+    const send = () => api('jog', {axis, value: dir});
+    send();
+    s.interval = setInterval(send, 100);
+  }, HOLD_MS);
+  active.set(key, s);
+}
+
+function release(key) {
+  const s = active.get(key);
+  if (!s) return;
+  active.delete(key);
+  clearTimeout(s.timer);
+  clearInterval(s.interval);
+  if (s.el) s.el.classList.remove('held');
+  if (s.jogging) api('jog', {axis: s.axis, value: 0});
+  else api('move', {axis: s.axis, value: s.dir * stepFor(s.axis)});
+}
+
+function releaseAll() { for (const k of [...active.keys()]) release(k); }
+
+document.querySelectorAll('button[data-axis]').forEach(b => {
+  const key = 'btn' + b.dataset.axis + b.dataset.dir;
+  b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); press(key, b.dataset.axis, +b.dataset.dir, b); });
+  b.addEventListener('pointerup', () => release(key));
+  b.addEventListener('pointercancel', () => release(key));
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+const KEYS = {
+  ArrowRight:['X',1], ArrowLeft:['X',-1], ArrowUp:['Y',1], ArrowDown:['Y',-1],
+  PageUp:['Z',1], PageDown:['Z',-1], w:['Z',1], s:['Z',-1], W:['Z',1], S:['Z',-1],
+};
+document.addEventListener('keydown', e => {
+  if (galleryOpen) { galleryKey(e); return; }
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+  if (e.key === ' ') { e.preventDefault(); stopAll(); return; }
+  if ((e.key === 'f' || e.key === 'F') && !e.repeat) { e.preventDefault(); toggleAutofocus(); return; }
+  const k = KEYS[e.key];
+  if (!k) return;
+  e.preventDefault();
+  if (!e.repeat) press('key' + e.key.toLowerCase(), k[0], k[1], null);
+});
+document.addEventListener('keyup', e => release('key' + e.key.toLowerCase()));
+window.addEventListener('blur', releaseAll);
+
+function stopAll() { releaseAll(); api('stop'); }
+$('stopBtn').onclick = stopAll;
+
+// ---- speed sliders
+$('panSpeed').onchange = e => { api('speed', {axis:'X', value:+e.target.value}); api('speed', {axis:'Y', value:+e.target.value}); };
+$('focusSpeed').onchange = e => api('speed', {axis:'Z', value:+e.target.value});
+
+// ---- other buttons
+$('zeroBtn').onclick = () => api('zero');
+let motorsOn = false;
+$('enableBtn').onclick = () => api('enable', {on: !motorsOn});
+$('awbBtn').onclick = async () => { if (await api('awb')) msg('White balance adjusting… (saved for next time)'); };
+$('wbResetBtn').onclick = async () => { if (await api('awb_reset')) msg('Colors reset to the camera default'); };
+$('snapBtn').onclick = async () => {
+  const b = $('snapBtn');
+  b.disabled = true; b.textContent = 'Saving…'; msg('Taking full-size photo…');
+  const r = await api('snapshot');
+  b.disabled = false; b.textContent = 'Snapshot';
+  if (r) msg(`Saved ${r.path} (${r.size})`);
+};
+// ---- live picture: "full" = continuous stream, "light" = small pictures fetched one at a time
+let videoRun = 0;
+async function startVideo() {
+  const run = ++videoRun, light = $('video').value === 'light', cv = $('liveLight');
+  $('live').style.display = light ? 'none' : '';
+  cv.style.display = light ? '' : 'none';
+  if (!light) { $('live').src = '/stream'; return; }
+  $('live').removeAttribute('src');   // ends the full stream
+  let seq = -1;
+  while (run === videoRun) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch('/frame.jpg?after=' + seq, {signal: AbortSignal.timeout(10000)});
+      if (!r.ok) throw new Error(r.status);
+      if (r.status === 200) {
+        const pic = await createImageBitmap(await r.blob());
+        if (run !== videoRun) { pic.close(); break; }
+        seq = +r.headers.get('X-Seq');
+        if (cv.width !== pic.width || cv.height !== pic.height) { cv.width = pic.width; cv.height = pic.height; }
+        cv.getContext('2d').drawImage(pic, 0, 0);
+        pic.close();
+        await new Promise(ok => setTimeout(ok, Math.max(0, 80 - (Date.now() - t0))));   // at most ~12 fps
+      }
+    } catch (e) { await new Promise(ok => setTimeout(ok, 1000)); }
+  }
+}
+$('video').value = localStorage.video || (['localhost', '127.0.0.1'].includes(location.hostname) ? 'full' : 'light');
+$('video').onchange = e => { localStorage.video = e.target.value; e.target.blur(); startVideo(); };
+startVideo();
+let camHold = 0;   // don't let a status reply undo a control that was just changed
+$('camMode').onchange = async e => {
+  camHold = Date.now() + 1500;
+  e.target.blur();   // so the keyboard moves the stage again
+  if (await api('camera_mode', {value: e.target.value})) msg('Switching live view…'); else camHold = 0;
+};
+$('bright').oninput = () => { camHold = Date.now() + 1500; };
+$('bright').onchange = e => { camHold = Date.now() + 1500; api('brightness', {value: +e.target.value}); e.target.blur(); };
+// color sliders: the picture follows while dragging (at most one request per 150 ms)
+let wbHold = 0, wbTimer = null;
+for (const id of ['wbTemp', 'wbTint']) {
+  $(id).oninput = () => {
+    wbHold = Date.now() + 1500;
+    if (!wbTimer) wbTimer = setTimeout(() => { wbTimer = null; api('colors', {temp: +$('wbTemp').value, tint: +$('wbTint').value}); }, 150);
+  };
+  $(id).onchange = e => e.target.blur();
+}
+// double-click the picture for full screen (Esc to leave)
+$('view').ondblclick = () => document.fullscreenElement ? document.exitFullscreen() : $('view').requestFullscreen();
+$('crossBtn').onclick = () => { const c = $('cross'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; };
+
+// ---- autofocus: scans focus up and down, scores sharpness of the middle of the picture
+let afRunning = false;
+async function toggleAutofocus() {
+  if (afRunning) { api('autofocus_cancel'); return; }
+  releaseAll();
+  if (await api('autofocus', {value: $('afRange').value})) { afRunning = true; showAf({running:true, state:'starting'}); }
+}
+$('afBtn').onclick = toggleAutofocus;
+function showAf(af) {
+  afRunning = af.running;
+  $('afBtn').textContent = af.running ? 'Cancel autofocus' : 'Autofocus';
+  $('afBtn').classList.toggle('running', af.running);
+  $('afState').textContent = af.state ? (af.running ? 'Autofocus: ' + af.state + '…' : 'Autofocus ' + af.state) : '';
+}
+
+// ---- motor current (current limit = VREF / (8 x sense resistor))
+const TARGET_A = 1.0;   // the A4988 can't do the motor's 2 A without a heatsink; ~1 A is safe
+$('rsense').value = localStorage.rsense || '0.068';
+$('rsense').onchange = e => { localStorage.rsense = e.target.value; };
+function showVref(mv) {
+  const r = +$('rsense').value, target = TARGET_A * 8 * r;
+  $('vrefHint').textContent = `Aim for ${target.toFixed(2)} V (${TARGET_A} A). Turn clockwise to raise it.`;
+  if (mv === null || mv === undefined) { $('vrefV').textContent = $('vrefA').textContent = '–'; return; }
+  const v = mv / 1000;
+  $('vrefV').textContent = v.toFixed(2) + ' V';
+  $('vrefA').textContent = (v / (8 * r)).toFixed(2) + ' A per coil';
+}
+
+// ---- photo gallery: grid of snapshots, click one to see it full size (wheel = zoom, drag = move)
+let photos = [], cur = -1, galleryOpen = false;
+const V = {s: 1, x: 0, y: 0};
+const fmtTime = t => new Date(t * 1000).toLocaleString();
+const photoUrl = name => '/snapshots/' + encodeURIComponent(name);
+
+async function openGallery() {
+  releaseAll();
+  galleryOpen = true;
+  $('gallery').classList.add('open');
+  try { photos = await (await fetch('/api/snapshots')).json(); } catch (e) { photos = []; }
+  showGrid();
+}
+function closeGallery() {
+  galleryOpen = false;
+  $('gallery').classList.remove('open');
+  $('gImg').removeAttribute('src');
+}
+function setViewerButtons(on) {
+  for (const id of ['gBack', 'gPrev', 'gNext', 'gFit', 'gOpen']) $(id).style.display = on ? '' : 'none';
+}
+function showGrid() {
+  cur = -1;
+  setViewerButtons(false);
+  $('viewer').style.display = 'none';
+  $('grid').style.display = 'grid';
+  $('gTitle').textContent = photos.length ? `${photos.length} photos in ~/Pictures/microscope` : 'No photos yet: press Snapshot';
+  $('grid').replaceChildren(...photos.map((p, i) => {
+    const f = document.createElement('figure');
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = '/snapshots/thumb/' + encodeURIComponent(p.name);
+    const cap = document.createElement('figcaption');
+    cap.textContent = fmtTime(p.time);
+    f.append(img, cap);
+    f.onclick = () => showPhoto(i);
+    return f;
+  }));
+}
+function showPhoto(i) {
+  if (i < 0 || i >= photos.length) return;
+  cur = i;
+  const p = photos[i], img = $('gImg');
+  setViewerButtons(true);
+  $('grid').style.display = 'none';
+  $('viewer').style.display = 'block';
+  $('gPrev').disabled = i <= 0;
+  $('gNext').disabled = i >= photos.length - 1;
+  $('gOpen').href = photoUrl(p.name);
+  $('gTitle').textContent = `${p.name} · loading…`;
+  img.style.visibility = 'hidden';
+  img.onload = () => {
+    $('gTitle').textContent = `${p.name} · ${img.naturalWidth}×${img.naturalHeight} · ${fmtTime(p.time)}`;
+    fit();
+    img.style.visibility = 'visible';
+  };
+  img.src = photoUrl(p.name);
+}
+function applyView() {
+  $('gImg').style.transform = `translate(${V.x}px, ${V.y}px) scale(${V.s})`;
+  $('gFit').textContent = Math.round(V.s * 100) + '%';
+}
+function fit() {
+  const v = $('viewer'), img = $('gImg');
+  if (!img.naturalWidth) return;
+  V.s = Math.min(v.clientWidth / img.naturalWidth, v.clientHeight / img.naturalHeight);
+  V.x = (v.clientWidth - img.naturalWidth * V.s) / 2;
+  V.y = (v.clientHeight - img.naturalHeight * V.s) / 2;
+  applyView();
+}
+function zoomAt(px, py, s) {
+  s = Math.max(0.02, Math.min(8, s));
+  V.x = px - (px - V.x) * s / V.s;
+  V.y = py - (py - V.y) * s / V.s;
+  V.s = s;
+  applyView();
+}
+function toggleFit(px, py) {
+  const v = $('viewer');
+  if (px === undefined) { px = v.clientWidth / 2; py = v.clientHeight / 2; }
+  if (V.s < 0.99) zoomAt(px, py, 1); else fit();
+}
+const viewer = $('viewer');
+viewer.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = viewer.getBoundingClientRect();
+  zoomAt(e.clientX - r.left, e.clientY - r.top, V.s * Math.exp(-e.deltaY * 0.0015));
+}, {passive: false});
+viewer.addEventListener('dblclick', e => {
+  const r = viewer.getBoundingClientRect();
+  toggleFit(e.clientX - r.left, e.clientY - r.top);
+});
+let drag = null;
+viewer.addEventListener('pointerdown', e => {
+  viewer.setPointerCapture(e.pointerId);
+  drag = {x: e.clientX, y: e.clientY};
+  viewer.classList.add('dragging');
+});
+viewer.addEventListener('pointermove', e => {
+  if (!drag) return;
+  V.x += e.clientX - drag.x; V.y += e.clientY - drag.y;
+  drag = {x: e.clientX, y: e.clientY};
+  applyView();
+});
+const endDrag = () => { drag = null; viewer.classList.remove('dragging'); };
+viewer.addEventListener('pointerup', endDrag);
+viewer.addEventListener('pointercancel', endDrag);
+window.addEventListener('resize', () => { if (cur >= 0) fit(); });
+
+function galleryKey(e) {
+  if (e.key === 'Escape') { e.preventDefault(); cur >= 0 ? showGrid() : closeGallery(); }
+  else if (cur >= 0 && e.key === 'ArrowLeft') { e.preventDefault(); showPhoto(cur - 1); }
+  else if (cur >= 0 && e.key === 'ArrowRight') { e.preventDefault(); showPhoto(cur + 1); }
+  else if (e.key.startsWith('Arrow') || e.key === ' ' || e.key.startsWith('Page')) e.preventDefault();
+}
+$('photosBtn').onclick = openGallery;
+$('gClose').onclick = closeGallery;
+$('gBack').onclick = showGrid;
+$('gPrev').onclick = () => showPhoto(cur - 1);
+$('gNext').onclick = () => showPhoto(cur + 1);
+$('gFit').onclick = () => toggleFit();
+
+// ---- remember which sections are open; after picking from a list the keys move the stage again
+document.querySelectorAll('#controls details').forEach(d => {
+  d.open = localStorage['open_' + d.id] === '1';
+  d.ontoggle = () => { localStorage['open_' + d.id] = d.open ? '1' : '0'; };
+});
+document.querySelectorAll('#controls select').forEach(el => el.addEventListener('change', () => el.blur()));
+document.querySelectorAll('#controls input').forEach(el => el.addEventListener('change', () => el.blur()));
+
+// ---- status
+async function poll() {
+  try {
+    const s = await (await fetch('/api/status')).json();
+    const st = s.stage, cam = s.camera;
+    $('px').textContent = st.pos.X; $('py').textContent = st.pos.Y; $('pz').textContent = st.pos.Z;
+    $('stageDot').classList.toggle('on', st.connected);
+    $('stageTxt').textContent = st.connected ? 'Arduino on ' + st.port : 'Arduino not connected' + (st.error ? ' (' + st.error + ')' : '');
+    motorsOn = st.connected && st.enabled;
+    $('enableBtn').textContent = motorsOn ? 'Motors on' : 'Motors off';
+    $('enableBtn').classList.toggle('on', motorsOn);
+    showVref(st.connected ? st.vref_mv : null);
+    const camOk = cam.source && !['none', 'starting'].includes(cam.source);
+    $('camDot').classList.toggle('on', camOk);
+    let t = camOk ? cam.source : 'No camera' + (cam.error ? ' (' + cam.error + ')' : '');
+    if (cam.fps !== undefined) t += ` · ${cam.fps} fps`;
+    if (cam.exposure_ms !== undefined) t += ` · ${cam.exposure_ms} ms · ${cam.gain}x`;
+    $('camTxt').textContent = t;
+    if (Date.now() > camHold && document.activeElement !== $('camMode')) { $('camMode').value = cam.mode; $('bright').value = cam.brightness; }
+    if (Date.now() > wbHold && cam.temp !== undefined) { $('wbTemp').value = cam.temp; $('wbTint').value = cam.tint; }
+    $('sharp').textContent = cam.sharpness !== undefined ? cam.sharpness : '–';
+    if (s.autofocus) showAf(s.autofocus);
+  } catch (e) {
+    $('stageDot').classList.remove('on'); $('camDot').classList.remove('on');
+  }
+}
+setInterval(poll, 300);
+poll();
+</script>
+</body>
+</html>

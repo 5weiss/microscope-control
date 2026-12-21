@@ -32,6 +32,5 @@ The scripts in `tools/` also load the SDK from `~/pi`, and `~/pi` has links to t
 
 ## Still to do
 
-- Set the motor current.
-- Decide whether to use TT motors for panning.
-- Find out why no light reached the camera on December 16.
+- Change to using TT motors for panning.
+- Add authentication and have the site fully online.
